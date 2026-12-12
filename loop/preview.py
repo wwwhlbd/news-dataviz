@@ -69,15 +69,21 @@ def render_preview(spec: PageSpec, out_path: str) -> None:
                int((el.x_in + el.w_in) * PX_PER_IN),
                int((el.y_in + el.h_in) * PX_PER_IN))
         if el.type == "text":
-            _draw_text(draw, box, el.text or "", el.role,
-                       align=((el.geometry or {}).get("align") or "center"),
-                       scale=scale)
+            geometry = el.geometry or {}
+            if label := geometry.get("chart_label"):
+                font = _font(round(label["font_pt"] * _PX_PER_PT))
+                x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+                draw.text((x, y), el.text or "", font=font, anchor="mm", fill=_hex(label["color"]),
+                          stroke_width=round(label["halo_pt"] * _PX_PER_PT), stroke_fill=_hex(label["halo"]),
+                          align="center")
+            else:
+                _draw_text(draw, box, el.text or "", el.role, align=geometry.get("align") or "center", scale=scale)
         elif el.role == "frame":
             # 图框（用户 m04818）：白底 + 一圈可见边框。边框色写在 geometry 里，
             # 不画在 fill 里——fill 是框内的底。
             border = (el.geometry or {}).get("border") or palette.color(BORDER_ROLE)
             draw.rectangle(box, fill=_hex(el.fill), outline="#" + border, width=2)
-        elif el.role == "title_band":
+        elif el.role in {"title_band", "chart_background"}:
             # 标题带：一条中性浅灰底，正好衬在左对齐标题下面。
             draw.rectangle(box, fill=_hex(el.fill))
         elif el.type == "ticks":
@@ -93,6 +99,14 @@ def render_preview(spec: PageSpec, out_path: str) -> None:
             from loop.thermo_shape import outline_polyline
             pts = [(px * PX_PER_IN, py * PX_PER_IN) for px, py in outline_polyline(el)]
             draw.line(pts, fill=_hex(el.fill), width=3, joint="curve")
+        elif el.type == "line":
+            points = [(x * PX_PER_IN, y * PX_PER_IN) for x, y in el.line_endpoints()]
+            draw.line(points, fill=_hex(el.fill), width=max(1, round(el.geometry["weight_pt"] * _PX_PER_PT)))
+        elif el.type == "polygon":
+            points = [(x * PX_PER_IN, y * PX_PER_IN) for x, y in el.polygon_points()]
+            border = el.geometry.get("border")
+            draw.polygon(points, fill=_hex(el.fill) if el.fill else None,
+                         outline="#" + border if border else None)
         elif el.type == "ellipse":
             draw.ellipse(box, fill=_hex(el.fill), outline=_EDGE)
         elif el.type == "arc":

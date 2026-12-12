@@ -98,6 +98,10 @@ def preprocess(points: list[dict], template: TemplateSpec,
     # --- C2 / C3：V_max = ceil(max(v) × 1.1)，至少 1.0（预处理常量） ---
     top = max(values + [0.0])
     v_max = max(1.0, float(math.ceil(top * 11 / 10)))
+    if "fixed_scale_max" in p:
+        v_max = float(p["fixed_scale_max"])
+        if is_semicircle or not math.isfinite(v_max) or v_max <= 0 or v_max < top:
+            raise SolveError("fixed scale must cover all values on a positive comparison axis", ["C3"])
 
     # --- C2 两阶段：Σv 在预处理算成常量，不进约束矩阵 ---
     sum_v = float(math.fsum(values))
@@ -738,10 +742,15 @@ def _chk_C3(spec: PageSpec, ctx: dict) -> None:
     else:
         liquids = _sorted_by_seq(spec, "liquid")
         vs = [float(l.binding["value"]) for l in liquids]
-        v_max = max(1.0, float(math.ceil(max(vs + [0.0]) * 11 / 10)))
+        top = max(vs + [0.0])
+        v_max = max(1.0, float(math.ceil(top * 11 / 10)))
+        if "fixed_scale_max" in ctx["params"]:
+            v_max = float(ctx["params"]["fixed_scale_max"])
+            if not math.isfinite(v_max) or v_max <= 0 or v_max < top:
+                raise SolveError("fixed scale does not cover the data", ["C3"])
         if not math.isclose(spec.scale.v_max, v_max, rel_tol=1e-9, abs_tol=1e-9):
             raise SolveError(
-                f"scale.v_max={spec.scale.v_max} != ceil(max(v)*1.1)={v_max}", ["C3"])
+                f"scale.v_max={spec.scale.v_max} does not match the required maximum {v_max}", ["C3"])
         if not math.isclose(spec.scale.factor, spec.scale.h_in / spec.scale.v_max,
                             rel_tol=1e-6, abs_tol=1e-6):
             raise SolveError("scale.factor != scale.h_in / scale.v_max", ["C3"])

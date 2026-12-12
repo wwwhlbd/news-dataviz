@@ -48,6 +48,15 @@ class ElementSpec:
     font_pt: float | None = None
     editable: bool | None = None
 
+    def line_endpoints(self):
+        top, bottom = self.y_in, self.y_in + self.h_in
+        start, end = (bottom, top) if self.geometry["rising"] else (top, bottom)
+        return (self.x_in, start), (self.x_in + self.w_in, end)
+
+    def polygon_points(self):
+        return [(self.x_in + x * self.w_in, self.y_in + y * self.h_in)
+                for x, y in self.geometry["vertices"]]
+
 
 def _strict_element(d: dict) -> ElementSpec:
     """默认图元工厂：``ElementSpec(**d)`` —— 未知键直接 ``TypeError``（严格口径）。

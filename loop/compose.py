@@ -36,6 +36,7 @@ from loop.asset_lookup import (find_assets_by_semantic, find_assets_by_theme,
                                semantic_theme_terms)
 from loop.contract import dump_layout, write_layout_atomic
 from loop.data_source import DB_PATH, load_points
+from loop.external_artwork import load_external_icon, package_external_icon
 from loop.fit import BoundaryError
 from loop.layout import (CardSpec, ImageBlock, LayoutOverflowError, LayoutSpec,
                          TextBlock, build_card, card_span_needed, flow_layout,
@@ -104,7 +105,7 @@ class Match:
     illustration: str | None = None
     #: 这段文字抽出的主题标签（S6 桥接 0.1）；没抽到就是 None。
     theme: str | None = None
-    #: 插图是**按什么**选出来的：``"theme"`` / ``"chart_semantic"`` / None。
+    #: 插图的选择依据，包括人工确认的外部素材。
     illustration_basis: str | None = None
 
     def to_dict(self) -> dict:
@@ -125,6 +126,8 @@ class ComposeResult:
 
     def flow_summary(self) -> list:
         """按顺序列出流里的每一项（给汇报用）。"""
+        external = {match.illustration for match in self.matches
+                    if match.illustration_basis == "external_asset_id"}
         out = []
         for item in self.flow:
             if isinstance(item, TextBlock):
@@ -136,7 +139,8 @@ class ComposeResult:
                 out.append({"kind": "image", "name": item.name,
                             "path": item.path, "asset_id": item.asset_id,
                             "semantic": item.semantic, "tag": item.tag,
-                            "matched_by": ("theme" if item.tag != item.semantic
+                            "matched_by": ("external_asset_id" if item.name in external
+                                           else "theme" if item.tag != item.semantic
                                            else "chart_semantic")})
             else:
                 out.append({"kind": "card", "name": item.name,
@@ -428,11 +432,15 @@ def _fallback_note(rationale: str) -> str:
 
 def build_flow(text: str, *, layout: LayoutSpec | None = None,
                db_path: str = DB_PATH, catalog: list | None = None,
-               on_unapplicable: str = "placeholder") -> ComposeResult:
+               on_unapplicable: str = "placeholder", asset_root=None,
+               artwork_by_chart: dict[str, str] | None = None) -> ComposeResult:
     """把一段稿子编排成混合流（不改库、不渲染）。"""
     if on_unapplicable not in ("skip", "placeholder"):
         raise ValueError("on_unapplicable must be 'skip' or 'placeholder': "
                          f"{on_unapplicable!r}")
+    artwork_by_chart = artwork_by_chart or {}
+    if artwork_by_chart and asset_root is None:
+        raise ValueError("使用外部图标需要指定素材库根目录 asset_root")
     layout = layout or LayoutSpec()
     catalog = catalog if catalog is not None else load_catalog(db_path)
     paragraphs = split_paragraphs(text)
@@ -451,6 +459,7 @@ def build_flow(text: str, *, layout: LayoutSpec | None = None,
 
     matches, notes, used = [], [], set()
     used_assets: set = set()
+    applied_artwork = set()
     for paragraph in body:
         dataset, score, hits = match_dataset(paragraph, catalog, used)
         theme = extract_theme(paragraph, terms)
@@ -479,6 +488,17 @@ def build_flow(text: str, *, layout: LayoutSpec | None = None,
         # 就降级按图表语义 → 还是不行就这一处不配图，排版照走。
         if template == "placeholder":
             illustration, basis = None, None
+        elif dataset.key in artwork_by_chart:
+            art = load_external_icon(asset_root, artwork_by_chart[dataset.key])
+            illustration = ImageBlock(
+                path=art.pop("path"), style="icon", column_span=1,
+                max_height_in=layout.max_image_height_in / 2,
+                tag=theme, semantic=dataset.semantic, name=f"external_illustration_{dataset.key}",
+            )
+            basis = "external_asset_id"
+            applied_artwork.add(dataset.key)
+            notes.append({"kind": "external_artwork", "dataset": dataset.key,
+                          "image": illustration.name, "asset": art})
         else:
             illustration, basis = _pick_illustration(theme, dataset.semantic,
                                                      db_path, used_assets)
@@ -520,6 +540,9 @@ def build_flow(text: str, *, layout: LayoutSpec | None = None,
                              illustration.name if illustration else None,
                              theme=theme, illustration_basis=basis))
 
+    missing_artwork = artwork_by_chart.keys() - applied_artwork
+    if missing_artwork:
+        raise ValueError(f"未生成指定配图的图表：{', '.join(sorted(missing_artwork))}")
     if not matches:
         notes.append({"kind": "no_data_matched",
                       "reason": "稿子里没有提到任何数据组，退化为纯文本页",
@@ -673,7 +696,8 @@ def compose_page(text: str, out_dir: str, *, width_in: float = 10.0,
                  on_unapplicable: str = "placeholder",
                  column_count: int = 1,
                  column_gutter_in: float = 0.2,
-                 max_card_height_ratio: float = 0.35) -> ComposeResult:
+                 max_card_height_ratio: float = 0.35, asset_root=None,
+                 artwork_by_chart: dict[str, str] | None = None) -> ComposeResult:
     """自动编排 + 流式排版 + 整版渲染，产物落 ``out_dir``。"""
     from loop.render_page import render_layout
 
@@ -683,7 +707,8 @@ def compose_page(text: str, out_dir: str, *, width_in: float = 10.0,
                         column_gutter_in=column_gutter_in,
                         max_card_height_ratio=max_card_height_ratio)
     result = build_flow(text, layout=layout, db_path=db_path,
-                        on_unapplicable=on_unapplicable)
+                        on_unapplicable=on_unapplicable, asset_root=asset_root,
+                        artwork_by_chart=artwork_by_chart)
     os.makedirs(out_dir, exist_ok=True)
     try:
         page = flow_layout(layout, result.flow)
@@ -691,6 +716,15 @@ def compose_page(text: str, out_dir: str, *, width_in: float = 10.0,
         # 装不下时的两级补救：先把被整行卡片挤下来的插图收进下一行的空栏，
         # 收不拢才丢图（用户 m05920 / m05779）。只动插图，卡片与文字一个不丢。
         page = _fit_after_overflow(result, layout, exc)
+    for match in result.matches:
+        if match.illustration_basis == "external_asset_id" and match.illustration is None:
+            raise ValueError(f"版面放不下指定图标：{match.dataset_key}，请增加版面空间")
+    external_by_image = {note["image"]: note["asset"] for note in result.notes
+                         if note["kind"] == "external_artwork"}
+    for placed in page.images:
+        art = external_by_image.get(placed.name)
+        if art is not None:
+            placed.block.path = package_external_icon(placed.block.path, art["sha256"], out_dir)
     result.page = page
     write_layout_atomic(page_spec_path(out_dir), dump_layout(page))
     rendered = render_layout(page, out_dir)

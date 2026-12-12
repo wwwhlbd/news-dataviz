@@ -42,6 +42,10 @@ def render_from_spec(spec: "PageSpec", out_dir: str) -> dict:
     半圆图规格（含 arc 扇区）走 render_arc 适配器，温度计仍走 render_pptx；
     两者都不改 render.py 本体。
     """
+    if "newspaper" in spec.layout:
+        from loop.newspaper import render_newspaper
+
+        return render_newspaper(spec, out_dir)
     os.makedirs(out_dir, exist_ok=True)
     pptx_path = os.path.join(out_dir, "loop1.pptx")
     png_path = os.path.join(out_dir, "preview.png")
@@ -55,12 +59,46 @@ def render_from_spec(spec: "PageSpec", out_dir: str) -> dict:
 
 def build_loop(out_dir: str, overrides: dict[int, float] | None = None,
                db_path: str = DB_PATH, template_name: str | None = None,
-               param_overrides: dict | None = None) -> dict:
+               param_overrides: dict | None = None, *, chart_key: str | None = None,
+               chart_input: dict | None = None, fixed_scale_max: float | None = None,
+               asset_root: str | None = None, asset_id: str | None = None) -> dict:
     """串起最小闭环，返回 {pagespec, pptx, png, spec} 路径字典 + 规格对象。
 
     D.2 步骤 4「先解完再原子写」：build_pagespec 内部若约束无解会抛
     SolveError，此时一个文件都还没写（无解不落盘、也不覆盖已有规格）。
     """
+    if chart_key is not None or chart_input is not None:
+        from loop.newspaper import build_newspaper, db_coverage
+
+        if template_name or param_overrides:
+            raise ValueError("Newspaper figures select a feasible chart from the source data")
+        if chart_input is not None:
+            if chart_key is not None or overrides:
+                raise ValueError("JSON source already defines the chart key and original values")
+            chart_key, title = (chart_input[key] for key in ("chart_key", "title"))
+            pts = chart_input.get("points")
+            coverage = chart_input.get("coverage", "comparison")
+            source = chart_input.get("source")
+            chart_type = chart_input.get("chart_type")
+            series = chart_input.get("series")
+            container = chart_input.get("container")
+            reference_style = chart_input.get("reference_style")
+            line_marker = chart_input.get("line_marker")
+        else:
+            title, pts = load_points(db_path, chart_key=chart_key, overrides=overrides)
+            coverage = db_coverage(chart_key, pts)
+            source = {"type": "chart_points", "chart_key": chart_key}
+            chart_type = None
+            series = None
+            container = None
+            reference_style = None
+            line_marker = None
+        return build_newspaper(chart_key, title, pts, out_dir, coverage=coverage,
+                               fixed_scale_max=fixed_scale_max, asset_root=asset_root,
+                               asset_id=asset_id, source=source, chart_type=chart_type, series=series,
+                               container=container, reference_style=reference_style, line_marker=line_marker)
+    if fixed_scale_max is not None or asset_root is not None or asset_id is not None:
+        raise ValueError("Set a chart key or JSON source to use newspaper chart options")
     os.makedirs(out_dir, exist_ok=True)
 
     title, pts = load_points(db_path, overrides=overrides)
@@ -97,6 +135,13 @@ def main() -> None:
     parser.add_argument("--template", default=None,
                         choices=["thermometer", "semicircle"],
                         help="图形模板（默认 thermometer；本子集只实现两种）")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--chart-key", help="从绘图数据库读取指定新闻图表并按数据选型")
+    source.add_argument("--chart-json", help="读取带原版文字和覆盖范围的新闻图表 JSON")
+    parser.add_argument("--db", default=DB_PATH, help="图表数据 SQLite")
+    parser.add_argument("--shared-max", type=float, help="同单位非负图共用的最大值，300%% 写 3")
+    parser.add_argument("--asset-root", help="含 assets.sqlite3 的独立素材库根目录")
+    parser.add_argument("--asset-id", help="经人工确认使用的 MIT 素材库 ID")
     args = parser.parse_args()
 
     overrides: dict[int, float] = {}
@@ -104,8 +149,13 @@ def main() -> None:
         seq_s, value_s = item.split("=", 1)
         overrides[int(seq_s)] = float(value_s)
 
-    r = build_loop(args.out, overrides=overrides or None,
-                   template_name=args.template)
+    chart_input = None
+    if args.chart_json:
+        with open(args.chart_json, encoding="utf-8") as source_file:
+            chart_input = json.load(source_file)
+    r = build_loop(args.out, overrides=overrides or None, db_path=args.db,
+                   template_name=args.template, chart_key=args.chart_key, chart_input=chart_input,
+                   fixed_scale_max=args.shared_max, asset_root=args.asset_root, asset_id=args.asset_id)
     for key in ("pagespec", "pptx", "png"):
         print(r[key])
 

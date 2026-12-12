@@ -55,6 +55,63 @@ python scripts/build_onepage.py      # 出 pptx
 
 > 当初的版式规则是「原图像素 / 100 = 英寸」，所以复刻画布是 10 × 14.17 英寸，比例与原图 1000×1417 一致。
 
+### 使用独立素材库配图
+
+先在独立素材库检索并确认要使用的 MIT 图标 ID，再把图表的 `chart_key` 与该 ID 传给编排入口。以下示例为取暖电器品类图表指定温度计图标。[素材库检索说明](https://github.com/wwwhlbd/news-dataviz-assets#语义检索)
+
+```python
+from loop.compose import compose_page
+from scripts.build_illustrated_demo import COPY
+
+compose_page(
+    COPY,
+    "out/external-asset-demo",
+    asset_root="../news-dataviz-assets",
+    artwork_by_chart={"heat_ratio_top5": "ext-tabler-outline-thermometer"},
+)
+```
+
+导出的图片随产物存放在 `external-assets/`。`flow.json` 记录对应的素材 ID、文件校验值、来源和许可证。网页预览可以沿用从项目根解析资源的 `resolveAsset`，图纸中的外部配图路径指向 `out/` 下一起导出的文件。
+
+### 从已核对的报纸数据生成单图
+
+```bash
+python -m loop.build_loop --chart-key heat_share_prov --out out/top-five
+python -m loop.build_loop --chart-json source-values.json --out out/single-chart
+```
+
+单图 JSON 包含 `chart_key`、`title`、`coverage` 和 `points`。每个数据点包含 `seq`、`label`、`value`、`unit`，可附原版 `display`。当 `unit` 为 `%` 时，`value` 填百分数，例如数值 `8.6` 对应 `8.60%`。下限值可用 `relation: "lower_bound"`，并保留 `display` 中的「超」字。
+
+前 N 项占比使用 `coverage: "partial"`，完整构成使用 `"complete"`。可用 `chart_type` 指定 `bar`、`column` 或 `ring`。圆环要求精确的完整构成。可通过 `--asset-root` 和 `--asset-id` 加入已确认的 MIT 图标。产物包含可编辑的 `loop1.pptx`、`preview.png` 及保留原值和来源的 `pagespec.json`。
+
+双侧条形图使用 `chart_type: "mirrored_bar"` 和两个 `series`，各自提供 `title` 和 `points`。类别按左侧顺序排列，两侧按相同的类别名称对齐。两侧的条形从外侧向中央延伸，共用 0–100% 量程。若某侧提供 `asset_id`，命令同时传入 `--asset-root`，已选 MIT 图标会随各个非零数据条的末端放置。
+
+```json
+{
+  "chart_key": "travel_age",
+  "title": "出行商品的年龄分布",
+  "chart_type": "mirrored_bar",
+  "series": [
+    {
+      "title": "行李箱成交量占比",
+      "asset_id": "ext-tabler-outline-luggage",
+      "points": [{"seq": 1, "label": "25岁及以下", "value": 16, "unit": "%"}]
+    },
+    {
+      "title": "移动电源和手机充电器成交额占比",
+      "asset_id": "ext-tabler-outline-battery-vertical-charging",
+      "points": [{"seq": 1, "label": "25岁及以下", "value": 23, "unit": "%"}]
+    }
+  ]
+}
+```
+
+### 选择单图样式
+
+- 折线图使用 `"chart_type": "line"`。先按原报的时间顺序给数据点填写 `seq`，程序按序号依次连线。各点需使用相同单位和精确数值。可选 `"line_marker": "steel_coil"` 在数据点绘制钢卷。
+- 容器填充图使用 `"chart_type": "container"`，同时提供 `"container": {"shape": "heart", "scale": "relative"}`。可用轮廓见 [STYLES](loop/container_chart.py)。胶片按长度填充，其余轮廓按高度填充。
+- 特定版式通过 `reference_style` 指定。例如，母婴关注指数图可用 `"reference_style": "nursery_dots"`，按 0 至 5 的范围排列奶嘴和圆点。调用前需核对输入的类别数、单位、顺序及量程是否符合对应函数的要求。可在 [版式入口](loop/newspaper_visual.py) 和 [新增版式](loop/newspaper_new_samples.py) 查看实现。单图入口接收已核对的数据，不会自动从原报图片识别版式。
+
 ## 几条设计约定（改代码前请先读）
 
 1. **色板与字号只有一个来源**：`loop/palette.py`。渲染层任何地方都不许出现十六进制色值或写死的 `Pt(10)`，有测试在守。

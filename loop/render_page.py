@@ -19,8 +19,10 @@ import os
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+from pptx.oxml.ns import qn
+from pptx.oxml.xmlchemy import OxmlElement
 from pptx.util import Inches, Pt
 from PIL import Image, ImageDraw
 
@@ -32,7 +34,7 @@ from loop.preview import PX_PER_IN, _render_order, render_preview
 #: 正文颜色与单卡预览同源（都取自色板），避免整版文字比卡片文字深/浅。
 _TEXT = "#" + palette.color("text")
 from loop.render import resolve_image_path
-from loop.render_thermo import _add_basic, _add_skin
+from loop.render_thermo import _add_basic, _add_skin, _freeform_from
 from loop.text_style import FONT_NAME, apply_fill, apply_text_style
 
 
@@ -109,7 +111,28 @@ def _add_text_block(slide, el):
     return shape
 
 
-def render_pptx_page(spec: PageSpec, out_path: str) -> str:
+def _apply_chart_label(shape, style):
+    frame = shape.text_frame
+    frame.word_wrap = False
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
+    for paragraph in frame.paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(style["font_pt"])
+            run.font.bold = style["bold"]
+            run.font.color.rgb = RGBColor.from_string(style["color"])
+            outline = OxmlElement("a:ln")
+            outline.set("w", str(int(Pt(style["halo_pt"]))))
+            fill = OxmlElement("a:solidFill")
+            color = OxmlElement("a:srgbClr")
+            color.set("val", style["halo"])
+            fill.append(color)
+            outline.append(fill)
+            outline.append(OxmlElement("a:round"))
+            run._r.get_or_add_rPr().insert(0, outline)
+
+
+def render_pptx_page(spec: PageSpec, out_path: str, *, native_chart: bool = False) -> str:
     prs = Presentation()
     prs.slide_width = Inches(spec.width_in)
     prs.slide_height = Inches(spec.height_in)
@@ -124,6 +147,19 @@ def render_pptx_page(spec: PageSpec, out_path: str) -> str:
             continue
         if el.type == "image":
             shp = _add_image(slide, el)
+        elif el.type == "line":
+            start, end = el.line_endpoints()
+            shp = slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, *(Inches(v) for v in (*start, *end)))
+            shp.line.color.rgb = RGBColor.from_string(el.fill)
+            shp.line.width = Pt(el.geometry["weight_pt"])
+        elif el.type == "polygon":
+            shp = _freeform_from(slide, [el.polygon_points()])
+            if el.fill:
+                apply_fill(shp, el)
+            else:
+                shp.fill.background()
+                shp.line.color.rgb = RGBColor.from_string(el.geometry["border"])
+                shp.line.width = Pt(1.0)
         elif el.type in ("ticks", "outline"):
             shp, do_fill = _add_skin(slide, el)
             hex_ = el.fill or palette.color("ticks")
@@ -138,9 +174,24 @@ def render_pptx_page(spec: PageSpec, out_path: str) -> str:
         else:
             shp = _add_basic(slide, el)
             apply_fill(shp, el)
+            if native_chart and el.type == "arc":
+                preset = shp._element.spPr.find(qn("a:prstGeom"))
+                angles = (el.geometry["start_angle"], el.geometry["end_angle"])
+                for adjustment, angle in zip(preset.find(qn("a:avLst")), angles, strict=True):
+                    value = round(angle * 60_000) % 21_600_000
+                    adjustment.set("fmla", f"val {value}")
+                if not el.geometry["theta"]:
+                    shp.fill.background()
+                    shp.line.fill.background()
         shp.name = el.id
+        if native_chart:
+            shp.shadow.inherit = False
         if el.type == "text":
             apply_text_style(shp, el, el_scale)
+            if label := (el.geometry or {}).get("chart_label"):
+                _apply_chart_label(shp, label)
+            if native_chart:
+                shp.text_frame.auto_size = MSO_AUTO_SIZE.NONE
     prs.save(out_path)
     return out_path
 
